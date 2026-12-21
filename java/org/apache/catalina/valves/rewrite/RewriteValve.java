@@ -28,7 +28,6 @@ import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.StringTokenizer;
-import java.net.URLDecoder;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.Cookie;
@@ -569,7 +568,7 @@ public class RewriteValve extends ValveBase {
                     // Decoded and normalized URI
                     // Rewriting may have denormalized the URL
                     // Decode then normalize to catch encoded path traversal sequences
-                    String urlStringRewriteDecoded = URLDecoder.decode(urlStringRewriteEncoded, uriCharset.name());
+                    String urlStringRewriteDecoded = UDecoder.URLDecode(urlStringRewriteEncoded, uriCharset);
                     urlStringRewriteDecoded = RequestUtil.normalize(urlStringRewriteDecoded);
                     if (urlStringRewriteDecoded == null) {
                         response.sendError(HttpServletResponse.SC_BAD_REQUEST);
