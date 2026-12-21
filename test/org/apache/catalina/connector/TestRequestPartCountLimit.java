@@ -165,6 +165,45 @@ public class TestRequestPartCountLimit extends TomcatBaseTest {
     }
 
 
+    /*
+     * CVE-2025-48988: maxPartCount bounds the total number of parts
+     * independently of maxParameterCount, so a connector with an unbounded
+     * parameter count is still protected against a request with an
+     * excessive number of parts.
+     */
+    @Test
+    public void testPartCountExceedsMaxPartCount() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        Context ctxt = tomcat.addContext("", TEMP_DIR);
+
+        Wrapper w = Tomcat.addServlet(ctxt, "parts", new PartsServlet(false));
+        // Tomcat.addServlet() does not process annotations so the multipart
+        // configuration has to be set explicitly. Use a large file size
+        // threshold so the parts are held in memory rather than on disk.
+        w.setMultipartConfigElement(new MultipartConfigElement(TEMP_DIR, -1, -1, 1024 * 1024));
+        ctxt.addServletMappingDecoded(URI, "parts");
+
+        tomcat.getConnector().setMaxParameterCount(-1);
+        tomcat.getConnector().setMaxPartCount(5);
+
+        tomcat.start();
+
+        PartCountClient client = new PartCountClient();
+        client.setPort(getPort());
+        client.setRequest(buildRequest(6, null));
+
+        client.connect();
+        client.processRequest();
+        client.disconnect();
+
+        Assert.assertTrue(client.getResponseLine(), client.isResponse200());
+        String body = client.getResponseBody().trim();
+        Assert.assertTrue(body, body.startsWith("exception="));
+        Assert.assertTrue(body, body.contains(FILE_COUNT_LIMIT_EXCEEDED));
+        Assert.assertTrue(body, body.endsWith("|published=0"));
+    }
+
+
     private PartCountClient doTest(int maxParameterCount, int partCount, String queryString,
             boolean parseParametersFirst) throws Exception {
 
