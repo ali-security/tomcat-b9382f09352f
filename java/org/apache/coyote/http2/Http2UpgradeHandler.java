@@ -432,6 +432,18 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
         }
     }
 
+    protected void decrementActiveRemoteStreamCount(Stream stream) {
+        setConnectionTimeoutForStreamCount(stream.decrementAndGetActiveRemoteStreamCount());
+    }
+
+
+    protected void sentEndOfStream(Stream stream) {
+        stream.sentEndOfStream();
+        if (!stream.isActive()) {
+            decrementActiveRemoteStreamCount(stream);
+        }
+    }
+
 
     private void setConnectionTimeout(long connectionTimeout) {
         this.connectionTimeout = connectionTimeout;
@@ -546,9 +558,31 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
         // Payload
         ByteUtil.setFourBytes(rstFrame, 9, se.getError().getCode());
 
+        // Need to update state atomically with the sending of the RST frame
+        // else other threads currently working with this stream may see the
+        // state change and send a RST frame before the RST frame triggered by
+        // this thread. The active-stream count must also be decremented based
+        // on the state *before* the reset transition: the caller must not have
+        // transitioned the state already, otherwise the stream would no longer
+        // look active here and the decrement would be skipped, leaking
+        // active-stream slots.
         synchronized (socketWrapper) {
+            Stream stream = null;
+            boolean active = false;
+            try {
+                stream = getStream(se.getStreamId(), false);
+            } catch (ConnectionException e) {
+                // Stream not found - nothing to reset or decrement
+            }
+            if (stream != null) {
+                active = stream.state.isActive();
+                stream.state.sendReset();
+            }
             socketWrapper.write(true, rstFrame, 0, rstFrame.length);
             socketWrapper.flush(true);
+            if (active) {
+                decrementActiveRemoteStreamCount(stream);
+            }
         }
     }
 
@@ -653,7 +687,7 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
         }
         stream.sentHeaders();
         if (endOfStream) {
-            stream.sentEndOfStream();
+            sentEndOfStream(stream);
         }
     }
 
@@ -759,10 +793,7 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
         header[3] = FrameType.DATA.getIdByte();
         if (finished) {
             header[4] = FLAG_END_OF_STREAM;
-            stream.sentEndOfStream();
-            if (!stream.isActive()) {
-                setConnectionTimeoutForStreamCount(activeRemoteStreamCount.decrementAndGet());
-            }
+            sentEndOfStream(stream);
         }
         if (writeable) {
             ByteUtil.set31Bits(header, 5, stream.getIdAsInt());
@@ -1091,7 +1122,7 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
     }
 
 
-    private Stream getStream(int streamId, boolean unknownIsError) throws ConnectionException {
+    Stream getStream(int streamId, boolean unknownIsError) throws ConnectionException {
         Integer key = Integer.valueOf(streamId);
         AbstractStream result = streams.get(key);
         if (result instanceof Stream) {
@@ -1479,7 +1510,7 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
             Stream stream = (Stream) abstractNonZeroStream;
             stream.receivedEndOfStream();
             if (!stream.isActive()) {
-                setConnectionTimeoutForStreamCount(activeRemoteStreamCount.decrementAndGet());
+                decrementActiveRemoteStreamCount(stream);
             }
         }
     }
@@ -1504,8 +1535,10 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
 
         if (connectionState.get().isNewStreamAllowed()) {
             Stream stream = getStream(streamId, false);
+            boolean existingStream = stream != null;
             if (stream == null) {
                 stream = createRemoteStream(streamId);
+                activeRemoteStreamCount.incrementAndGet();
             }
             if (streamId < maxActiveRemoteStreamId) {
                 throw new ConnectionException(sm.getString("upgradeHandler.stream.old",
@@ -1513,7 +1546,15 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
                         Http2Error.PROTOCOL_ERROR);
             }
             stream.checkState(FrameType.HEADERS);
+            boolean wasActive = stream.isActive();
             stream.receivedStartOfHeaders(headersEndStream);
+            if (existingStream && !wasActive && stream.isActive()) {
+                // Seal: unlike later versions, 9.0.46 creates the Stream when a
+                // PRIORITY frame arrives (reprioritise()), so the client can
+                // open a Stream that already exists. Count it when it opens,
+                // else it would leave the count without ever being added.
+                activeRemoteStreamCount.incrementAndGet();
+            }
             closeIdleStreams(streamId);
             return stream;
         } else {
@@ -1593,8 +1634,8 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
             if (stream.isActive()) {
                 if (stream.receivedEndOfHeaders()) {
 
-                    if (localSettings.getMaxConcurrentStreams() < activeRemoteStreamCount.incrementAndGet()) {
-                        setConnectionTimeoutForStreamCount(activeRemoteStreamCount.decrementAndGet());
+                    if (localSettings.getMaxConcurrentStreams() < activeRemoteStreamCount.get()) {
+                        decrementActiveRemoteStreamCount(stream);
                         // Ignoring maxConcurrentStreams increases the overhead count
                         increaseOverheadCount();
                         throw new StreamException(sm.getString("upgradeHandler.tooManyRemoteStreams",
@@ -1631,7 +1672,7 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
             boolean active = stream.isActive();
             stream.receiveReset(errorCode);
             if (active) {
-                activeRemoteStreamCount.decrementAndGet();
+                decrementActiveRemoteStreamCount(stream);
             }
         }
     }

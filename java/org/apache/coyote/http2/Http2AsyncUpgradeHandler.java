@@ -138,10 +138,27 @@ public class Http2AsyncUpgradeHandler extends Http2UpgradeHandler {
         ByteUtil.set31Bits(rstFrame, 5, se.getStreamId());
         // Payload
         ByteUtil.setFourBytes(rstFrame, 9, se.getError().getCode());
+        // Capture the active-stream state before the reset transition so the
+        // active-stream count is decremented exactly once (the caller must not
+        // have transitioned the state already).
+        Stream stream = null;
+        boolean active = false;
+        try {
+            stream = getStream(se.getStreamId(), false);
+        } catch (ConnectionException e) {
+            // Stream not found - nothing to reset or decrement
+        }
+        if (stream != null) {
+            active = stream.state.isActive();
+            stream.state.sendReset();
+        }
         socketWrapper.write(BlockingMode.SEMI_BLOCK, protocol.getWriteTimeout(),
                 TimeUnit.MILLISECONDS, null, SocketWrapperBase.COMPLETE_WRITE, errorCompletion,
                 ByteBuffer.wrap(rstFrame));
         handleAsyncException();
+        if (active) {
+            decrementActiveRemoteStreamCount(stream);
+        }
     }
 
 
@@ -186,7 +203,7 @@ public class Http2AsyncUpgradeHandler extends Http2UpgradeHandler {
             }
         }
         if (endOfStream) {
-            stream.sentEndOfStream();
+            sentEndOfStream(stream);
         }
     }
 
@@ -210,10 +227,7 @@ public class Http2AsyncUpgradeHandler extends Http2UpgradeHandler {
         header[3] = FrameType.DATA.getIdByte();
         if (finished) {
             header[4] = FLAG_END_OF_STREAM;
-            stream.sentEndOfStream();
-            if (!stream.isActive()) {
-                setConnectionTimeoutForStreamCount(activeRemoteStreamCount.decrementAndGet());
-            }
+            sentEndOfStream(stream);
         }
         if (writeable) {
             ByteUtil.set31Bits(header, 5, stream.getIdAsInt());
@@ -313,10 +327,7 @@ public class Http2AsyncUpgradeHandler extends Http2UpgradeHandler {
             header[3] = FrameType.DATA.getIdByte();
             if (finished) {
                 header[4] = FLAG_END_OF_STREAM;
-                sendfile.stream.sentEndOfStream();
-                if (!sendfile.stream.isActive()) {
-                    setConnectionTimeoutForStreamCount(activeRemoteStreamCount.decrementAndGet());
-                }
+                sentEndOfStream(sendfile.stream);
             }
             if (writeable) {
                 ByteUtil.set31Bits(header, 5, sendfile.stream.getIdAsInt());
@@ -374,10 +385,7 @@ public class Http2AsyncUpgradeHandler extends Http2UpgradeHandler {
             header[3] = FrameType.DATA.getIdByte();
             if (finished) {
                 header[4] = FLAG_END_OF_STREAM;
-                sendfile.stream.sentEndOfStream();
-                if (!sendfile.stream.isActive()) {
-                    setConnectionTimeoutForStreamCount(activeRemoteStreamCount.decrementAndGet());
-                }
+                sentEndOfStream(sendfile.stream);
             }
             if (writeable) {
                 ByteUtil.set31Bits(header, 5, sendfile.stream.getIdAsInt());
