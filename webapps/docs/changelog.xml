@@ -216,6 +216,9 @@
         ignore expired sessions rather than throw an
         <code>IllegalStateException</code>. (remm)
       </fix>
+      <add>
+        Add escaping to log formatters to align with JSON formatter. (markt)
+      </add>
       <update>
         Update to the Eclipse JDT compiler 4.18. (markt)
       </update>
