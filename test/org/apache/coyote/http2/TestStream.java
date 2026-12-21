@@ -16,8 +16,11 @@
  */
 package org.apache.coyote.http2;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServlet;
@@ -29,6 +32,10 @@ import org.junit.Test;
 
 import org.apache.catalina.Context;
 import org.apache.catalina.startup.Tomcat;
+import org.apache.tomcat.util.net.SSLHostConfig;
+import org.apache.tomcat.util.net.SSLHostConfigCertificate;
+import org.apache.tomcat.util.net.SSLHostConfigCertificate.Type;
+import org.apache.tomcat.util.net.TesterSupport;
 
 import trailers.ResponseTrailers;
 
@@ -123,6 +130,49 @@ public class TestStream extends Http2TestBase {
                 "3-Header-[x-trailer-1]-[Trailer value one]\n" +
                 "3-HeadersEnd\n" +
                 "3-EndOfStream\n", output.getTrace());
+    }
+
+
+    @Test
+    public void testAuthorityDoesNotMatchSni() throws Exception {
+
+        enableHttp2(true);
+
+        // Add a second TLS configuration. The client does not send SNI so the
+        // connection uses the default TLS configuration.
+        Tomcat tomcat = getTomcatInstance();
+        SSLHostConfig sslHostConfig = new SSLHostConfig();
+        SSLHostConfigCertificate certificate = new SSLHostConfigCertificate(sslHostConfig, Type.UNDEFINED);
+        sslHostConfig.addCertificate(certificate);
+        certificate.setCertificateKeystoreFile(new File(TesterSupport.LOCALHOST_RSA_JKS).getAbsolutePath());
+        certificate.setCertificateKeystorePassword(TesterSupport.JKS_PASS);
+        sslHostConfig.setHostName("foobar");
+        tomcat.getConnector().addSslHostConfig(sslHostConfig);
+
+        configureAndStartWebApplication();
+        openClientConnection(true);
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse();
+
+        // :authority maps to the same TLS configuration as the connection
+        sendSimpleGetRequest(3);
+        readSimpleGetResponse();
+        Assert.assertEquals(getSimpleResponseTrace(3), output.getTrace());
+        output.clearTrace();
+
+        // :authority maps to a different TLS configuration
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(128);
+        List<Header> headers = new ArrayList<>(4);
+        headers.add(new Header(":method", "GET"));
+        headers.add(new Header(":scheme", "https"));
+        headers.add(new Header(":path", "/simple"));
+        headers.add(new Header(":authority", "FOOBAR:" + getPort()));
+        buildGetRequest(frameHeader, headersPayload, null, headers, 5);
+        writeFrame(frameHeader, headersPayload);
+
+        handleGoAwayResponse(3, Http2Error.COMPRESSION_ERROR);
     }
 
 
