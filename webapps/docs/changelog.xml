@@ -364,6 +364,10 @@
         Start all core threads when starting the receiver and dispatch
         interceptor. (kfujino)
       </scode>
+      <fix>
+         Fix handling of <code>QSA</code> and <code>QSD</code> flags in
+        <code>RewriteValve</code>. (markt)
+      </fix>
     </changelog>
   </subsection>
   <subsection name="Other">
