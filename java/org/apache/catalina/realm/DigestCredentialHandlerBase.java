@@ -24,6 +24,7 @@ import org.apache.catalina.CredentialHandler;
 import org.apache.juli.logging.Log;
 import org.apache.tomcat.util.buf.HexUtils;
 import org.apache.tomcat.util.res.StringManager;
+import org.apache.tomcat.util.security.ConstantTime;
 
 /**
  * Base implementation for the Tomcat provided {@link CredentialHandler}s.
@@ -200,7 +201,7 @@ public abstract class DigestCredentialHandlerBase implements CredentialHandler {
             return false;
         }
 
-        return storedHexEncoded.equalsIgnoreCase(inputHexEncoded);
+        return ConstantTime.equals(storedHexEncoded, inputHexEncoded, true);
     }
 
 

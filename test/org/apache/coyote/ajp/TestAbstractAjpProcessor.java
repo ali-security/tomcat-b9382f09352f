@@ -560,6 +560,66 @@ public class TestAbstractAjpProcessor extends TomcatBaseTest {
         ajpClient.disconnect();
     }
 
+    /*
+     * The secret is compared in constant time. Guesses that are only partly
+     * correct must still be rejected.
+     */
+    @Test
+    public void testSecretPartialMatch() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        Assert.assertTrue(tomcat.getConnector().setProperty("secret", "RIGHTSECRET"));
+        tomcat.start();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "helloWorld", new HelloWorldServlet());
+        ctx.addServletMappingDecoded("/", "helloWorld");
+
+        SimpleAjpClient ajpClient = new SimpleAjpClient();
+        ajpClient.setPort(getPort());
+
+        // Correct prefix only
+        doTestSecret(ajpClient, "RIGHTSECRE", 403);
+        // Correct secret with an extra character
+        doTestSecret(ajpClient, "RIGHTSECRETX", 403);
+        // Correct secret repeated
+        doTestSecret(ajpClient, "RIGHTSECRETRIGHTSECRET", 403);
+        // Last character wrong
+        doTestSecret(ajpClient, "RIGHTSECREX", 403);
+        // First character wrong
+        doTestSecret(ajpClient, "XIGHTSECRET", 403);
+        // Wrong case
+        doTestSecret(ajpClient, "rightsecret", 403);
+        // Empty
+        doTestSecret(ajpClient, "", 403);
+        // Correct
+        doTestSecret(ajpClient, "RIGHTSECRET", 200);
+    }
+
+    private void doTestSecret(SimpleAjpClient ajpClient, String secret, int expectedStatus) throws Exception {
+        ajpClient.connect();
+        validateCpong(ajpClient.cping());
+
+        TesterAjpMessage forwardMessage = ajpClient.createForwardMessage();
+        forwardMessage.addAttribute(0x0C, secret);
+        forwardMessage.end();
+
+        TesterAjpMessage responseHeaders = ajpClient.sendMessage(forwardMessage);
+        // Expect 3 packets: headers, body, end
+        validateResponseHeaders(responseHeaders, expectedStatus, Integer.toString(expectedStatus));
+        TesterAjpMessage responseBody = ajpClient.readMessage();
+        if (expectedStatus == 200) {
+            validateResponseBody(responseBody, HelloWorldServlet.RESPONSE_TEXT);
+            validateResponseEnd(ajpClient.readMessage(), true);
+        } else {
+            validateResponseBody(responseBody, "<p><b>Type</b> Status Report</p>");
+            validateResponseEnd(ajpClient.readMessage(), false);
+        }
+
+        ajpClient.disconnect();
+    }
+
     @Test
     public void testKeepAlive() throws Exception {
         Tomcat tomcat = getTomcatInstance();

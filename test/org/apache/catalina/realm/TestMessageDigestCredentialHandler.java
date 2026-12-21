@@ -56,5 +56,10 @@ public class TestMessageDigestCredentialHandler {
         verifier.setAlgorithm(digest);
         String storedCredential = mdch.mutate(PWD);
         Assert.assertTrue(verifier.matches(PWD, storedCredential));
+        // The constant time comparison of the stored and the calculated digest
+        // must still reject an incorrect password, including one that differs
+        // from the correct password only by case or only by length.
+        Assert.assertFalse(verifier.matches(PWD + "x", storedCredential));
+        Assert.assertFalse(verifier.matches("passworD", storedCredential));
     }
 }
