@@ -267,6 +267,14 @@ public class TestHttp2Section_5_1 extends Http2TestBase {
 
             // http2Connect() - modified
             enableHttp2(1);
+            // This test deliberately provokes several stream resets (a refused
+            // stream, a client cancel and the server reset it triggers) on a single
+            // connection. Since CVE-2025-48989 every reset the server sends
+            // increases the overhead count, which would close the connection before
+            // the final request below could be made. Disable the reset component of
+            // the overhead protection so that the concurrency behaviour under test
+            // can still be exercised.
+            http2Protocol.setOverheadResetFactor(0);
             configureAndStartWebApplication();
             openClientConnection();
             doHttpUpgrade();

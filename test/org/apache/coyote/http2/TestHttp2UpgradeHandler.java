@@ -16,7 +16,10 @@
  */
 package org.apache.coyote.http2;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -130,5 +133,93 @@ public class TestHttp2UpgradeHandler extends Http2TestBase {
             headersPayload.clear();
             dataFramePayload.clear();
         }
+    }
+
+
+    /*
+     * CVE-2025-48989 ("MadeYouReset").
+     *
+     * A stream reset *sent* by the server is just as cheap for a client to
+     * induce - and just as expensive for the server to service - as a
+     * RST_STREAM the client sends itself. A client that repeatedly sends
+     * requests that force a server side stream error therefore gets an
+     * unlimited supply of stream create/reset cycles for free unless the
+     * server-sent reset also increases the connection's overhead count.
+     *
+     * This test drives exactly that attack: every request breaches
+     * maxHeaderCount, so the server resets the stream itself (the client never
+     * sends a RST_STREAM). Before the fix the overhead count was untouched by
+     * those server-sent resets, so the loop below ran forever. After the fix
+     * each server-sent reset increases the overhead count by
+     * overheadResetFactor and the connection is closed with
+     * ENHANCE_YOUR_CALM.
+     */
+    @Test
+    public void testServerSentResetIncreasesOverheadCount() throws Exception {
+        enableHttp2();
+
+        // Make every request trigger a server side stream error (and hence a
+        // server sent RST_STREAM) without the client having to send anything
+        // abusive at the frame level.
+        http2Protocol.setMaxHeaderCount(1);
+
+        configureAndStartWebApplication();
+        openClientConnection();
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse();
+
+        // The overhead count starts at -10 * overheadCountFactor and each
+        // server sent reset adds overheadResetFactor, so with the default
+        // settings only a handful of resets are needed. Allow plenty of
+        // headroom so that the test is not sensitive to the exact defaults,
+        // but bail out rather than loop forever if the fix is not present.
+        boolean connectionClosed = false;
+
+        for (int streamId = 3; streamId < 203; streamId += 2) {
+            List<Header> headers = new ArrayList<>(6);
+            headers.add(new Header(":method", "GET"));
+            headers.add(new Header(":scheme", "http"));
+            headers.add(new Header(":path", "/simple"));
+            headers.add(new Header(":authority", "localhost:" + getPort()));
+            headers.add(new Header("x-test-one", "one"));
+            headers.add(new Header("x-test-two", "two"));
+
+            byte[] headersFrameHeader = new byte[9];
+            ByteBuffer headersPayload = ByteBuffer.allocate(256);
+            buildGetRequest(headersFrameHeader, headersPayload, null, headers, streamId);
+
+            try {
+                writeFrame(headersFrameHeader, headersPayload);
+                parser.readFrame(true);
+            } catch (IOException ioe) {
+                // The server closed the connection before the client had a
+                // chance to read (or finish writing) the last frame. That is
+                // still the connection being torn down for too much overhead.
+                connectionClosed = true;
+                break;
+            }
+
+            String trace = output.getTrace();
+            output.clearTrace();
+
+            if (trace.startsWith("0-Goaway-")) {
+                // Connection closed for too much overhead. That is the
+                // behaviour this fix introduces.
+                Assert.assertTrue(trace,
+                        trace.contains("-[" + Http2Error.ENHANCE_YOUR_CALM.getCode() + "]-["));
+                connectionClosed = true;
+                break;
+            }
+
+            // Otherwise the server must have reset just this stream. The reset
+            // is triggered by the header count limit so it uses
+            // ENHANCE_YOUR_CALM as well.
+            Assert.assertEquals(
+                    streamId + "-RST-[" + Http2Error.ENHANCE_YOUR_CALM.getCode() + "]\n", trace);
+        }
+
+        Assert.assertTrue("Connection was not closed despite the server sending a large number of"
+                + " stream resets", connectionClosed);
     }
 }
