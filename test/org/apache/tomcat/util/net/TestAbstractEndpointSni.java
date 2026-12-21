@@ -85,6 +85,22 @@ public class TestAbstractEndpointSni {
     }
 
 
+    /*
+     * CVE-2026-94232. An absolute protocol host name (one with a trailing period) names the same host as the name
+     * without it, so it must be checked against the SSLHostConfig of that host.
+     */
+    @Test
+    public void testAbsoluteHostName() {
+        AbstractEndpoint<?,?> endpoint = createEndpoint();
+
+        Assert.assertTrue(endpoint.checkSni("localhost", "localhost."));
+        Assert.assertTrue(endpoint.checkSni("foobar", "FOOBAR."));
+        Assert.assertFalse(endpoint.checkSni("localhost", "foobar."));
+        // No SNI so the TLS handshake used the default SSLHostConfig
+        Assert.assertFalse(endpoint.checkSni(null, "foobar."));
+    }
+
+
     @Test
     public void testStrictSniDisabled() {
         AbstractEndpoint<?,?> endpoint = createEndpoint();
