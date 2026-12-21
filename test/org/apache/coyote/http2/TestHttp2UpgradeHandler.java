@@ -106,22 +106,14 @@ public class TestHttp2UpgradeHandler extends Http2TestBase {
 
             // Error response (triggered by IOException trying to read body
             // that never arrived).
-            // The reference test for this fix expects a 400 here. That status
-            // depends on the BadRequestException refactoring introduced in
-            // 9.0.83, which reparented ClientAbortException onto the new
-            // org.apache.coyote.BadRequestException and added a matching
-            // catch block to StandardWrapperValve that maps it to
-            // SC_BAD_REQUEST. In this version ClientAbortException is still a
-            // plain IOException, so StandardWrapperValve's IOException branch
-            // maps the aborted read to SC_INTERNAL_SERVER_ERROR. The status
-            // code is incidental to this fix; the security properties asserted
-            // below (a per-stream ENHANCE_YOUR_CALM reset rather than a
-            // REFUSED_STREAM reset or a connection-level GOAWAY, for more
-            // streams than maxConcurrentStreams) are unchanged.
+            // BadRequestException (9.0.83+) is absent in this version, but the
+            // CVE-2023-46589 backport sends SC_BAD_REQUEST for the failed body
+            // read and StandardWrapperValve does not overwrite a status that is
+            // already >= 400, so the reference's 400 is expected here.
             parser.readFrame(true);
             Assert.assertTrue(output.getTrace(), output.getTrace().startsWith(
                     stream + "-HeadersStart\n" +
-                    stream + "-Header-[:status]-[500]\n"));
+                    stream + "-Header-[:status]-[400]\n"));
             output.clearTrace();
 
             // reset frame

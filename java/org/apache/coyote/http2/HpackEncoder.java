@@ -123,6 +123,24 @@ class HpackEncoder {
      * @return The state of the encoding process
      */
     State encode(MimeHeaders headers, ByteBuffer target) {
+        return encode(headers, target, true);
+    }
+
+    /**
+     * Encodes the headers into a buffer.
+     *
+     * @param headers        The headers to encode
+     * @param target         The buffer to which to write the encoded headers
+     * @param forceLowerCase Normally {@code true} to ensure that header field
+     *                           names are lower case as required for HTTP/2 but
+     *                           some tests may deliberately allow upper case
+     *                           characters to test Tomcat's handling of such
+     *                           invalid field header names.
+     *
+     * @return The state of the encoding process
+     */
+    State encode(MimeHeaders headers, ByteBuffer target, boolean forceLowerCase) {
+
         int it = headersIterator;
         if (headersIterator == -1) {
             handleTableSizeChange(target);
@@ -135,8 +153,14 @@ class HpackEncoder {
             }
         }
         while (it < currentHeaders.size()) {
-            // FIXME: Review lowercase policy
-            String headerName = headers.getName(it).toString().toLowerCase(Locale.US);
+            /*
+             * Need to ensure header names are lower case from this point
+             * onwards as table lookups etc. are case-sensitive.
+             */
+            String headerName = headers.getName(it).toString();
+            if (forceLowerCase) {
+                headerName = headerName.toLowerCase(Locale.US);
+            }
             boolean skip = false;
             if (firstPass) {
                 if (headerName.charAt(0) != ':') {
@@ -169,13 +193,13 @@ class HpackEncoder {
                     if (tableEntry == null && canIndex) {
                         //add the entry to the dynamic table
                         target.put((byte) (1 << 6));
-                        writeHuffmanEncodableName(target, headerName);
+                        writeHuffmanEncodableName(target, headerName, forceLowerCase);
                         writeHuffmanEncodableValue(target, headerName, val);
                         addToDynamicTable(headerName, val);
                     } else if (tableEntry == null) {
                         //literal never indexed
                         target.put((byte) (1 << 4));
-                        writeHuffmanEncodableName(target, headerName);
+                        writeHuffmanEncodableName(target, headerName, forceLowerCase);
                         writeHuffmanEncodableValue(target, headerName, val);
                     } else {
                         //so we know something is already in the table
@@ -210,16 +234,18 @@ class HpackEncoder {
         return State.COMPLETE;
     }
 
-    private void writeHuffmanEncodableName(ByteBuffer target, String headerName) {
+    private void writeHuffmanEncodableName(ByteBuffer target, String headerName,
+            boolean forceLowerCase) {
         if (hpackHeaderFunction.shouldUseHuffman(headerName)) {
-            if(HPackHuffman.encode(target, headerName, true)) {
+            if(HPackHuffman.encode(target, headerName, forceLowerCase)) {
                 return;
             }
         }
         target.put((byte) 0); //to use encodeInteger we need to place the first byte in the buffer.
         Hpack.encodeInteger(target, headerName.length(), 7);
         for (int j = 0; j < headerName.length(); ++j) {
-            target.put((byte) Hpack.toLower(headerName.charAt(j)));
+            char c = headerName.charAt(j);
+            target.put((byte) (forceLowerCase ? Hpack.toLower(c) : c));
         }
 
     }
