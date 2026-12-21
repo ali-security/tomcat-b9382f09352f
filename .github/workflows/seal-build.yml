@@ -1,0 +1,181 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Build and test of Tomcat 9.0.43 on GitHub Actions. Upstream has no GitHub
+# workflow at this tag; the test legs are ported from its .travis.yml (JDK 8u242,
+# Ant 1.10.9, tomcat-native built against APR, `ant test` via .travis/antTest.sh),
+# one job per connector (NIO / NIO2 / APR) and package group.
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Ant test.name pattern(s), e.g. org/apache/coyote/http2/TestHttp2Limits.java; empty runs the full suite"
+        required: false
+        default: ''
+
+env:
+  LC_ALL: en_US.UTF-8
+  ANT_VERSION: 1.10.9
+
+jobs:
+  build:
+    name: Build tomcat-embed-core jar
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      # The 9.0.43 release jar was built with AdoptOpenJDK 1.8.0_275 (Created-By in its manifest).
+      JDK_URL: https://github.com/AdoptOpenJDK/openjdk8-binaries/releases/download/jdk8u275-b01/OpenJDK8U-jdk_x64_linux_hotspot_8u275b01.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache JDK and Ant
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/seal-tools/jdk
+            ~/seal-tools/ant
+          key: build-tools-${{ runner.os }}-${{ runner.arch }}-jdk8u275b01-ant${{ env.ANT_VERSION }}-v1
+      - name: Cache Tomcat build dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/tomcat-build-libs
+          key: tomcat-build-libs-${{ hashFiles('build.properties.default') }}
+      - name: Install JDK 8u275 and Ant
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/seal-tools && cd ~/seal-tools
+          wget -q --tries=10 --waitretry=10 --retry-connrefused -O jdk.tar.gz "$JDK_URL"
+          tar xzf jdk.tar.gz && rm jdk.tar.gz && mv jdk8u* jdk
+          wget -q -c --tries=10 --waitretry=10 --retry-connrefused --timeout=60 -O ant.tar.gz \
+            https://archive.apache.org/dist/ant/binaries/apache-ant-${ANT_VERSION}-bin.tar.gz
+          tar xzf ant.tar.gz && rm ant.tar.gz && mv apache-ant-${ANT_VERSION} ant
+      - name: Build embed jars
+        run: |
+          export JAVA_HOME=$HOME/seal-tools/jdk ANT_HOME=$HOME/seal-tools/ant
+          export PATH="$JAVA_HOME/bin:$ANT_HOME/bin:$PATH"
+          java -version
+          ant -version
+          # The release's NOTICE/LICENSE carry 1999-2021; build.xml stamps the current year otherwise.
+          ant -noinput -Dyear=2021 package embed-jars
+          mkdir -p dist
+          cp output/embed/tomcat-embed-core.jar dist/tomcat-embed-core-9.0.43.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tomcat-embed-core
+          path: dist/tomcat-embed-core-9.0.43.jar
+          if-no-files-found: error
+
+  test:
+    name: Test ${{ matrix.connector }} ${{ matrix.group }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        connector: [ NIO, NIO2, APR ]
+        # The full suite (**/Test*.java) split by top-level package so no leg runs too long;
+        # a test-filter run uses one group per connector.
+        group: ${{ fromJSON(inputs.test-filter == '' && '["catalina","coyote","tomcat","misc"]' || '["filtered"]') }}
+    env:
+      # Upstream .travis.yml test JDK (x64).
+      JDK_URL: https://github.com/AdoptOpenJDK/openjdk8-binaries/releases/download/jdk8u242-b08/OpenJDK8U-jdk_x64_linux_hotspot_8u242b08.tar.gz
+      OPENSSL_VERSION: 1_1_1i
+      TCNATIVE_VERSION: 1.2.26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install APR
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libapr1-dev
+      - name: Cache JDK, Ant, OpenSSL and tomcat-native
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/seal-tools
+          key: test-tools-${{ runner.os }}-${{ runner.arch }}-jdk8u242b08-ant${{ env.ANT_VERSION }}-openssl${{ env.OPENSSL_VERSION }}-tcnative${{ env.TCNATIVE_VERSION }}-v1
+      - name: Cache Tomcat build dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/tomcat-build-libs
+          key: tomcat-build-libs-${{ hashFiles('build.properties.default') }}
+      - name: Install JDK 8u242, Ant, OpenSSL and tomcat-native
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          mkdir -p ~/seal-tools && cd ~/seal-tools
+          wget -q --tries=10 --waitretry=10 --retry-connrefused -O jdk.tar.gz "$JDK_URL"
+          tar xzf jdk.tar.gz && rm jdk.tar.gz && mv jdk8u* jdk
+          wget -q -c --tries=10 --waitretry=10 --retry-connrefused --timeout=60 -O ant.tar.gz \
+            https://archive.apache.org/dist/ant/binaries/apache-ant-${ANT_VERSION}-bin.tar.gz
+          tar xzf ant.tar.gz && rm ant.tar.gz && mv apache-ant-${ANT_VERSION} ant
+          # tomcat-native 1.2.26 predates OpenSSL 3: build it against the 1.1.1 release of its era.
+          wget -q --tries=10 --waitretry=10 --retry-connrefused -O openssl.tar.gz \
+            https://github.com/openssl/openssl/archive/refs/tags/OpenSSL_${OPENSSL_VERSION}.tar.gz
+          tar xzf openssl.tar.gz && rm openssl.tar.gz
+          (cd openssl-OpenSSL_${OPENSSL_VERSION} && ./config shared no-tests --prefix=$HOME/seal-tools/openssl --openssldir=$HOME/seal-tools/openssl && make -s -j"$(nproc)" && make -s install_sw)
+          rm -rf openssl-OpenSSL_${OPENSSL_VERSION}
+          # build.properties.default pins tomcat-native 1.2.26; its git master is 2.x, which has no APR connector.
+          wget -q -c --tries=10 --waitretry=10 --retry-connrefused --timeout=60 -O tcnative.tar.gz \
+            https://archive.apache.org/dist/tomcat/tomcat-connectors/native/${TCNATIVE_VERSION}/source/tomcat-native-${TCNATIVE_VERSION}-src.tar.gz
+          tar xzf tcnative.tar.gz && rm tcnative.tar.gz
+          (cd tomcat-native-${TCNATIVE_VERSION}-src/native && ./configure --with-apr=/usr/bin/apr-1-config \
+             --with-java-home=$HOME/seal-tools/jdk --with-ssl=$HOME/seal-tools/openssl \
+             --prefix=$HOME/seal-tools/tomcat-native-build && make -s && make -s install)
+          rm -rf tomcat-native-${TCNATIVE_VERSION}-src
+      - name: Configure build.properties
+        run: |
+          echo "JAVA_HOME=$HOME/seal-tools/jdk" >> "$GITHUB_ENV"
+          echo "ANT_HOME=$HOME/seal-tools/ant" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$HOME/seal-tools/openssl/lib" >> "$GITHUB_ENV"
+          echo "$HOME/seal-tools/ant/bin" >> "$GITHUB_PATH"
+          echo "$HOME/seal-tools/jdk/bin" >> "$GITHUB_PATH"
+          yes | cp build.properties.default build.properties
+          echo >> build.properties
+          # test.threads: upstream's 16 is sized for its Travis host; 4 matches the runner's vCPUs.
+          echo "test.threads=4" >> build.properties
+          echo "test.relaxTiming=true" >> build.properties
+          echo "test.excludePerformance=true" >> build.properties
+          echo "test.openssl.path=/dev/null/openssl" >> build.properties
+          echo "test.apr.loc=$HOME/seal-tools/tomcat-native-build/lib" >> build.properties
+          echo "execute.test.nio=${{ matrix.connector == 'NIO' }}" >> build.properties
+          echo "execute.test.nio2=${{ matrix.connector == 'NIO2' }}" >> build.properties
+          echo "execute.test.apr=${{ matrix.connector == 'APR' }}" >> build.properties
+      - name: Regenerate expired test certificates
+        run: |
+          java -version
+          ant -version
+          bash ./.travis/makeTestCerts.sh
+      - name: Test
+        run: |
+          case "${{ matrix.group }}" in
+            catalina) TEST_NAME='org/apache/catalina/**/Test*.java' ;;
+            coyote)   TEST_NAME='org/apache/coyote/**/Test*.java' ;;
+            tomcat)   TEST_NAME='org/apache/tomcat/**/Test*.java' ;;
+            misc)     TEST_NAME='javax/**/Test*.java,org/apache/el/**/Test*.java,org/apache/jasper/**/Test*.java,org/apache/juli/**/Test*.java,org/apache/naming/**/Test*.java,util/**/Test*.java' ;;
+            filtered) TEST_NAME='${{ inputs.test-filter }}' ;;
+          esac
+          echo "test.name=$TEST_NAME" >> build.properties
+          echo "Running test.name=$TEST_NAME on ${{ matrix.connector }}"
+          ant -q clean
+          ./.travis/antTest.sh
+      - name: Show test logs on failure
+        if: failure()
+        run: |
+          for f in ant-test.log test-failures.log; do
+            if [ -f "$f" ]; then echo "===== $f"; tail -n 2000 "$f"; fi
+          done
