@@ -670,6 +670,97 @@ public class TestHttp11InputBuffer extends TomcatBaseTest {
 
 
     @Test
+    public void testInvalidHttp09Method() {
+
+        String[] request = new String[1];
+        request[0] = "POST /test" + CRLF;
+
+        InvalidClient client = new InvalidClient(request);
+
+        client.doRequest();
+        // The response in that case is HTTP/0.9 so only the body
+        Assert.assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
+        Assert.assertTrue(client.isResponseBodyOK());
+    }
+
+
+    /*
+     * GET is the only method permitted for HTTP/0.9. A request that uses any
+     * other method has to be rejected by the connector and must never be passed
+     * to the application.
+     */
+    @Test
+    public void testInvalidHttp09MethodNotPassedToApplication01() throws Exception {
+        doTestInvalidHttp09MethodNotPassedToApplication("POST");
+    }
+
+
+    @Test
+    public void testInvalidHttp09MethodNotPassedToApplication02() throws Exception {
+        doTestInvalidHttp09MethodNotPassedToApplication("HEAD");
+    }
+
+
+    private void doTestInvalidHttp09MethodNotPassedToApplication(String method) throws Exception {
+
+        Tomcat tomcat = getTomcatInstance();
+
+        Context root = tomcat.addContext("", TEMP_DIR);
+        Http09Servlet servlet = new Http09Servlet();
+        Tomcat.addServlet(root, "Http09Servlet", servlet);
+        root.addServletMappingDecoded("/test", "Http09Servlet");
+
+        tomcat.start();
+
+        Http09Client client = new Http09Client(method + " /test" + CRLF);
+        client.setPort(getPort());
+
+        client.connect();
+        client.processRequest();
+        client.disconnect();
+
+        Assert.assertFalse("HTTP/0.9 request using the [" + method +
+                "] method was passed to the application", servlet.isInvoked());
+        // The response in that case is HTTP/0.9 so only the body
+        Assert.assertTrue(client.getResponseBody(), client.getResponseBody().contains("400"));
+    }
+
+
+    private static class Http09Servlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        private volatile boolean invoked = false;
+
+        public boolean isInvoked() {
+            return invoked;
+        }
+
+        @Override
+        protected void service(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            invoked = true;
+            resp.setContentType("text/plain");
+            resp.getWriter().print("OK");
+        }
+    }
+
+
+    private static class Http09Client extends SimpleHttpClient {
+
+        Http09Client(String request) {
+            setRequest(new String[] { request });
+            setUseHttp09(true);
+        }
+
+        @Override
+        public boolean isResponseBodyOK() {
+            return getResponseBody() != null;
+        }
+    }
+
+
+    @Test
     public void testInvalidEndOfRequestLine01() {
 
         String[] request = new String[1];
